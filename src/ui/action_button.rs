@@ -6,7 +6,6 @@ use adw::prelude::*;
 use relm4::prelude::*;
 
 use crate::{
-    error::{DownloadError, InstallError},
     game::{self, Game},
     util::downloads,
 };
@@ -26,8 +25,7 @@ pub enum Outbox {
 
 #[derive(Debug)]
 pub enum Command {
-    DownloadFail(DownloadError, tokio::task::JoinHandle<()>),
-    InstallError(InstallError, tokio::task::JoinHandle<()>),
+    Fail(anyhow::Error, tokio::task::JoinHandle<()>),
     GameInstalled(Arc<Game>),
     GameClosed(Arc<Game>),
 }
@@ -96,11 +94,11 @@ impl AsyncComponent for ActionButton {
 
                             let download = match game.download(&session, false).await {
                                 Ok(download) => download,
-                                Err(err) => return Command::DownloadFail(err, updater),
+                                Err(err) => return Command::Fail(err, updater),
                             };
 
                             if let Err(err) = game.install(download).await {
-                                return Command::InstallError(err, updater);
+                                return Command::Fail(err, updater);
                             }
 
                             updater.abort();
@@ -145,11 +143,7 @@ impl AsyncComponent for ActionButton {
         _root: &Self::Root,
     ) {
         match message {
-            Command::DownloadFail(err, updater) => {
-                dbg!(err);
-                updater.abort();
-            }
-            Command::InstallError(err, updater) => {
+            Command::Fail(err, updater) => {
                 dbg!(err);
                 updater.abort();
             }

@@ -14,14 +14,14 @@ use std::{
 use tokio::{self};
 
 use crate::{
-    error::{DownloadError, InstallError},
     igdb,
     util::{
-        applications, desktop, downloads, icons, run, set_prefix_mute, slug::SlugExt, umu,
-        wine_desktop, wine_games,
+        applications, desktop, downloads, icons, installed_games, run, set_prefix_mute,
+        slug::SlugExt, umu, wine_desktop, wine_games,
     },
 };
 
+/// Data found when scraping a forum post on `fitgirl-repacks.site`
 pub struct SearchResult {
     pub link: String,
     pub size: String,
@@ -94,7 +94,7 @@ impl Game {
         &self,
         session: &Arc<librqbit::Session>,
         terminal_output: bool,
-    ) -> Result<PathBuf, DownloadError> {
+    ) -> anyhow::Result<PathBuf> {
         *self.state.write().unwrap() = State::Preparing;
 
         let magnet = {
@@ -114,7 +114,7 @@ impl Game {
 
                     None
                 })
-                .ok_or(DownloadError::MagnetLinkNotFound)?
+                .ok_or(anyhow::anyhow!("Magnet link not found"))?
         };
 
         let output_dir = downloads().join(&self.slug);
@@ -128,14 +128,11 @@ impl Game {
                     ..Default::default()
                 }),
             )
-            .await
-            .map_err(|_| DownloadError::TorrentError("Failed to add torrent"))?
+            .await?
             .into_handle()
-            .ok_or(DownloadError::TorrentError("Failed to get torrent handle"))?;
+            .ok_or(anyhow::anyhow!("Failed to get torrent handle"))?;
 
-        torrent_handle.wait_until_initialized().await.map_err(|_| {
-            DownloadError::TorrentError("Failed to wait until torrent is initialized")
-        })?;
+        torrent_handle.wait_until_initialized().await?;
 
         // Start download
         let track_progress = async {
@@ -163,22 +160,20 @@ impl Game {
             _ = wait_for_completion => {}
         }
 
-        session
-            .delete(torrent_handle.id().into(), false)
-            .await
-            .map_err(|_| DownloadError::TorrentError("Failed to delete torrent"))?; // TODO: Configurable seeding time
+        session.delete(torrent_handle.id().into(), false).await?;
 
         Ok(output_dir)
     }
 
     /// Given the `download_dir`, look for the `setup.exe` file and install the game to the correct location.
     /// Returns the path to the executable OR the path to the desktop shortcut (`.lnk` file)
-    pub async fn install(&self, download_dir: impl AsRef<Path>) -> Result<PathBuf, InstallError> {
+    pub async fn install(&self, download_dir: impl AsRef<Path>) -> anyhow::Result<PathBuf> {
         // Look for the setup.exe file
         *self.state.write().unwrap() = State::Installing;
         let setup = download_dir.as_ref().join("setup.exe");
+
         if !fs::exists(&setup)? {
-            return Err(InstallError::SetupExeNotFound);
+            return Err(anyhow::anyhow!("Setup exe not found!"));
         }
 
         // Run the installer
@@ -217,7 +212,8 @@ impl Game {
 
         // No Desktop shortcut has been found, installation failed.
         *self.state.write().unwrap() = State::Uninstalled;
-        Err(InstallError::DesktopShortcutNotFound)
+
+        Err(anyhow::anyhow!("Desktop shortcut not found!"))
     }
 
     /// Uninstalls the game. WARNING: REMOVES ALL FILES FROM THE GAMES INSTALLATION DIRECTORY.
@@ -411,6 +407,18 @@ pub async fn search(query: &str) -> anyhow::Result<HashMap<String, SearchResult>
     Ok(results)
 }
 
-pub fn popular() -> anyhow::Result<Vec<Arc<Game>>> {
-    Ok(serde_json::from_str(include_str!("../popular.json"))?)
+pub async fn popular() -> anyhow::Result<Vec<Arc<Game>>> {
+    let popular: Vec<Arc<Game>> = serde_json::from_str(include_str!("../popular.json"))?;
+    let mut installed = installed_games().await.unwrap_or_default();
+
+    let mut popular_correct = vec![];
+    for game in popular {
+        if let Some(game) = installed.remove(&game.slug) {
+            popular_correct.push(game);
+        } else {
+            popular_correct.push(game);
+        }
+    }
+
+    Ok(popular_correct)
 }

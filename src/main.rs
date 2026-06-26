@@ -17,7 +17,6 @@ use crate::{
 
 mod app;
 mod args;
-mod error;
 mod game;
 mod igdb;
 mod preferences;
