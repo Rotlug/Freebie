@@ -12,6 +12,7 @@ use crate::{
 
 #[derive(Debug)]
 pub enum Inbox {
+    NewGame(Arc<Game>),
     GameAction(Arc<Game>),
     Update(Arc<Game>),
 }
@@ -19,7 +20,6 @@ pub enum Inbox {
 #[derive(Debug)]
 pub enum Outbox {
     Clicked,
-    // Tells the game page to update
     Update(Arc<Game>),
 }
 
@@ -32,6 +32,7 @@ pub enum Command {
 
 pub struct ActionButton {
     session: Arc<librqbit::Session>,
+    current_game: Option<Arc<Game>>,
 }
 
 #[relm4::component(pub async)]
@@ -58,7 +59,10 @@ impl AsyncComponent for ActionButton {
         sender: AsyncComponentSender<Self>,
     ) -> AsyncComponentParts<Self> {
         let session = librqbit::Session::new(downloads()).await.unwrap();
-        let model = Self { session };
+        let model = Self {
+            session,
+            current_game: None,
+        };
         let widgets = view_output!();
 
         AsyncComponentParts { model, widgets }
@@ -124,6 +128,12 @@ impl AsyncComponent for ActionButton {
                 }
             }
             Inbox::Update(game) => {
+                if let Some(current_game) = &self.current_game
+                    && current_game.slug != game.slug
+                {
+                    return;
+                }
+
                 let sensitive = Self::sensitive(&game);
                 root.set_css_classes(if sensitive {
                     &["suggested-action"]
@@ -133,6 +143,7 @@ impl AsyncComponent for ActionButton {
                 root.set_sensitive(sensitive);
                 root.set_label(&Self::label(&game));
             }
+            Inbox::NewGame(game) => self.current_game = Some(game),
         }
     }
 
