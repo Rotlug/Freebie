@@ -179,7 +179,9 @@ impl AsyncComponent for AddGameDialog {
         match message {
             Inbox::Present => {
                 self.reset();
+
                 widgets.game_name_row.set_text("");
+                widgets.launcher_type_row.set_active_name(Some("windows"));
                 widgets.select_exe_row.set_subtitle(&self.exe_subtitle());
                 widgets.native_command_row.set_text("");
 
