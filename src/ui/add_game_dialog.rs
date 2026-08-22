@@ -95,7 +95,7 @@ impl AsyncComponent for AddGameDialog {
                         },
 
                         add = &adw::ActionRow {
-                            set_title: "Select Launcher",
+                            set_title: "Installation Type",
 
                             #[name = "launcher_type_row"]
                             add_suffix = &adw::ToggleGroup {
