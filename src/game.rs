@@ -312,50 +312,34 @@ impl Game {
     /// Extract the icon from a games executable, using `wine` if the game has a .lnk executable
     /// and `ico` utils if the executable is a regular `.exe` file.
     /// Errors if the game is not installed.
-    pub async fn generate_icon(&self) -> anyhow::Result<PathBuf> {
-        let exe = {
-            let guard = self.state.read().unwrap();
-            if let State::Installed {
-                launcher: Launcher::Windows { ref exe, .. },
-                ..
-            } = *guard
-            {
-                Some(exe.clone())
-            } else {
-                None
-            }
-        };
-
-        if let Some(exe) = exe {
-            let path = icons().join(format!("{}.ico", self.slug));
-            if exe
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-            {
-                umu(&[
-                    "winemenubuilder",
-                    "-t",
-                    &exe.display().to_string(),
-                    &path.display().to_string(),
-                ])
-                .await?;
-            } else {
-                run(
-                    "wrestool",
-                    &[
-                        "-x",
-                        "-t14",
-                        "--output",
-                        &path.display().to_string(),
-                        &exe.display().to_string(),
-                    ],
-                )
-                .await?;
-            }
-            Ok(path)
+    pub async fn generate_icon(&self, exe: impl AsRef<Path>) -> anyhow::Result<PathBuf> {
+        let path = icons().join(format!("{}.ico", self.slug));
+        let exe = exe.as_ref();
+        if exe
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+        {
+            umu(&[
+                "winemenubuilder",
+                "-t",
+                &exe.display().to_string(),
+                &path.display().to_string(),
+            ])
+            .await?;
         } else {
-            Err(anyhow::anyhow!("Game is not installed!"))
+            run(
+                "wrestool",
+                &[
+                    "-x",
+                    "-t14",
+                    "--output",
+                    &path.display().to_string(),
+                    &exe.display().to_string(),
+                ],
+            )
+            .await?;
         }
+        Ok(path)
     }
 
     /// Makes a desktop shortcut in `~/.local/share/applications` and the users `Desktop` directory.
@@ -363,8 +347,18 @@ impl Game {
     ///
     /// Fails if the game doesn't have metadata.
     pub async fn make_shortcut(&self) -> anyhow::Result<()> {
+        let state = self.state.read().unwrap().clone();
+        let icon = match state {
+            State::Installed {
+                launcher: Launcher::Windows { exe, .. },
+                ..
+            } => self.generate_icon(exe).await?,
+            _ => PathBuf::new(),
+        }
+        .display()
+        .to_string();
+
         let exe = "freebie"; // Current exe path of freebie
-        let icon = self.generate_icon().await?.display().to_string();
         let name = &self.metadata.name;
         let slug = &self.slug;
 
