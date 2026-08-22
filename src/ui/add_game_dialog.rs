@@ -15,7 +15,7 @@ use crate::{
 
 pub struct AddGameDialog {
     game_name: String,
-    exe_path: Option<PathBuf>,
+    launcher_type: LauncherType,
     root_window: adw::Window,
     active_games: ActiveGames,
     metadata: Arc<MetadataManager>,
@@ -25,6 +25,7 @@ pub struct AddGameDialog {
 pub enum Inbox {
     Present,
     NameChanged(String),
+    LauncherTypeChanged(LauncherType),
     PickExe,
     ExeSelected(PathBuf),
     Cancel,
@@ -35,6 +36,12 @@ pub enum Inbox {
 pub enum Outbox {
     GameAdded,
     Cancelled,
+}
+
+#[derive(Debug)]
+pub enum LauncherType {
+    Windows(Option<PathBuf>),
+    Native(String),
 }
 
 #[relm4::component(pub async)]
@@ -87,8 +94,31 @@ impl AsyncComponent for AddGameDialog {
                             }
                         },
 
+                        add = &adw::ActionRow {
+                            set_title: "Select Launcher",
+
+                            #[name = "launcher_type_row"]
+                            add_suffix = &adw::ToggleGroup {
+                                set_valign: gtk::Align::Center,
+
+                                connect_active_name_notify[sender] => move |toggle_group| {
+                                    sender.input(Inbox::LauncherTypeChanged(match toggle_group.active_name().as_deref() {
+                                        Some("native") => LauncherType::Native(String::new()),
+                                        _ => LauncherType::Windows(None),
+                                    }));
+                                },
+
+                                add = adw::Toggle::builder().label("Windows").name("windows").build(),
+                                add = adw::Toggle::builder().label("Native").name("native").build(),
+                            }
+                        },
+
                         #[name = "select_exe_row"]
                         add = &adw::ActionRow {
+                            #[watch]
+                            set_visible: matches!(model.launcher_type, LauncherType::Windows {..}),
+
+                            #[watch]
                             set_title: "Executable",
 
                             #[watch]
@@ -101,6 +131,17 @@ impl AsyncComponent for AddGameDialog {
                                 add_css_class: "flat",
 
                                 connect_clicked => Inbox::PickExe,
+                            }
+                        },
+
+                        #[name = "native_command_row"]
+                        add = &adw::EntryRow {
+                            #[watch]
+                            set_visible: matches!(model.launcher_type, LauncherType::Native(..)),
+
+                            set_title: "Command",
+                            connect_changed[sender] => move |row| {
+                                sender.input(Inbox::LauncherTypeChanged(LauncherType::Native(row.text().into())));
                             }
                         }
                     }
@@ -115,14 +156,14 @@ impl AsyncComponent for AddGameDialog {
         sender: AsyncComponentSender<Self>,
     ) -> AsyncComponentParts<Self> {
         let (root_window, active_games, metadata) = init;
+
         let model = Self {
             game_name: String::new(),
-            exe_path: None,
+            launcher_type: LauncherType::Windows(None),
             root_window,
             active_games,
             metadata,
         };
-
         let widgets = view_output!();
 
         AsyncComponentParts { model, widgets }
@@ -140,6 +181,7 @@ impl AsyncComponent for AddGameDialog {
                 self.reset();
                 widgets.game_name_row.set_text("");
                 widgets.select_exe_row.set_subtitle(&self.exe_subtitle());
+                widgets.native_command_row.set_text("");
 
                 root.present(Some(&self.root_window));
             }
@@ -154,43 +196,58 @@ impl AsyncComponent for AddGameDialog {
                 });
             }
             Inbox::ExeSelected(path) => {
-                self.exe_path = Some(path);
+                if let LauncherType::Windows(ref mut exe) = self.launcher_type {
+                    *exe = Some(path);
+                }
             }
             Inbox::Cancel => {
                 root.close();
                 _ = sender.output(Outbox::Cancelled);
             }
             Inbox::Add => {
-                if let Some(exe_path) = self.exe_path.take() {
-                    let slug = self.game_name.slug();
-                    root.close();
+                let slug = self.game_name.slug();
+                root.close();
 
-                    let Ok(mut metas) = self.metadata.get_games(&[&slug]).await else {
-                        return;
-                    };
-                    let Some(meta) = metas.remove(&slug) else {
-                        return;
-                    };
+                let Ok(mut metas) = self.metadata.get_games(&[&slug]).await else {
+                    return;
+                };
+                let Some(meta) = metas.remove(&slug) else {
+                    return;
+                };
 
-                    let game = Arc::new(Game {
-                        link: String::new(),
-                        size: String::new(),
-                        slug: self.game_name.slug(),
-                        metadata: meta,
-                        state: Arc::new(RwLock::new(game::State::Installed {
-                            path: exe_path.parent().unwrap().into(),
-                            exe: exe_path,
-                            time_played: Duration::default(),
-                            is_open: false,
-                        })),
-                    });
+                let game = Arc::new(Game {
+                    link: String::new(),
+                    size: None,
+                    slug: self.game_name.slug(),
+                    metadata: meta,
+                    state: Arc::new(RwLock::new(game::State::Installed {
+                        launcher: match &self.launcher_type {
+                            LauncherType::Windows(Some(exe)) => game::Launcher::Windows {
+                                exe: exe.to_owned(),
+                                path: exe.parent().unwrap().into(),
+                            },
+                            LauncherType::Native(command) => {
+                                game::Launcher::Native(command.clone())
+                            }
+                            _ => unreachable!(),
+                        },
+                        time_played: Duration::default(),
+                        is_open: false,
+                    })),
+                });
 
-                    self.active_games
-                        .lock()
-                        .unwrap()
-                        .insert(game.slug.clone(), game.clone());
-                    _ = sender.output(Outbox::GameAdded);
+                self.active_games
+                    .lock()
+                    .unwrap()
+                    .insert(game.slug.clone(), game.clone());
+                _ = sender.output(Outbox::GameAdded);
+            }
+            Inbox::LauncherTypeChanged(launcher_type) => {
+                if let LauncherType::Windows(..) = launcher_type {
+                    widgets.native_command_row.set_text("");
                 }
+
+                self.launcher_type = launcher_type;
             }
         }
 
@@ -200,18 +257,22 @@ impl AsyncComponent for AddGameDialog {
 
 impl AddGameDialog {
     fn exe_subtitle(&self) -> String {
-        match &self.exe_path {
-            Some(path) => path.display().to_string(),
-            None => String::from("Select the .exe file of the game"),
+        match &self.launcher_type {
+            LauncherType::Windows(Some(path)) => path.display().to_string(),
+            _ => String::from("Select the .exe file of the game"),
         }
     }
 
     fn is_sensitive(&self) -> bool {
-        self.exe_path.is_some() && !self.game_name.is_empty()
+        match &self.launcher_type {
+            LauncherType::Windows(Some(_)) => true,
+            LauncherType::Native(command) => !command.is_empty(),
+            _ => false,
+        }
     }
 
     fn reset(&mut self) {
-        self.exe_path = None;
+        self.launcher_type = LauncherType::Windows(None);
         self.game_name = String::new();
     }
 }

@@ -123,7 +123,9 @@ async fn obtain(slug: &str, metadata: &MetadataManager) {
         .await
         .expect("Failed to create torrent session!");
 
-    println!("File size: {}", game.size);
+    if let Some(ref size) = game.size {
+        println!("File size: {size}");
+    }
 
     let download = game
         .download(&session, true)

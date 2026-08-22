@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
-use tokio::{self};
+use tokio::{self, process};
 
 use crate::{
     igdb,
@@ -35,7 +35,8 @@ pub struct Game {
     pub link: String,
     /// The file size of the game after installation
     /// (for example: `"25.1 GB"`)
-    pub size: String,
+    /// This is optional because games added manually by the user will not display a size.
+    pub size: Option<String>,
     /// The url-friendly version of the games title
     /// (for example: "`tetris-effect-connected`")
     pub slug: String,
@@ -63,11 +64,7 @@ pub enum State {
     Installing,
     /// The game is already installed.
     Installed {
-        /// The game's installation directory. usually this is the directory above
-        /// The game's `exe` location.
-        path: PathBuf,
-        /// The location for the games `exe` or `lnk` file.
-        exe: PathBuf,
+        launcher: Launcher,
         /// The games total time played
         time_played: Duration,
         /// Is the game currently open
@@ -76,13 +73,26 @@ pub enum State {
     },
 }
 
+/// Ways to launch a game
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+pub enum Launcher {
+    Windows {
+        /// The game's installation directory. usually this is the directory above
+        /// The game's `exe` location.
+        path: PathBuf,
+        /// The location for the games `exe` or `lnk` file.
+        exe: PathBuf,
+    },
+    Native(String), // Command to run
+}
+
 impl Game {
     /// Construct a new `Game` struct, given a `SearchResult` from `game::search` and metadata
     /// from `igdb::Search`
     pub fn new(result: SearchResult, metadata: igdb::Metadata) -> Self {
         Self {
             link: result.link,
-            size: result.size,
+            size: Some(result.size),
             slug: result.slug,
             metadata,
             state: Arc::new(RwLock::new(State::default())),
@@ -200,8 +210,10 @@ impl Game {
 
             if self.slug.contains(&file_name.ultra_slug()) {
                 *self.state.write().unwrap() = State::Installed {
-                    path: wine_games().join(&self.slug),
-                    exe: entry.path(),
+                    launcher: Launcher::Windows {
+                        path: wine_games().join(&self.slug),
+                        exe: entry.path(),
+                    },
                     time_played: Duration::default(),
                     is_open: false,
                 };
@@ -221,7 +233,10 @@ impl Game {
         let path = {
             let guard = self.state.read().unwrap();
             match *guard {
-                State::Installed { ref path, .. } => Some(path.clone()),
+                State::Installed {
+                    launcher: Launcher::Windows { ref path, .. },
+                    ..
+                } => Some(path.clone()),
                 _ => None,
             }
         };
@@ -247,25 +262,35 @@ impl Game {
 
     /// Launch the game, if its installed.
     pub async fn play(&self) -> anyhow::Result<()> {
-        let exe = {
+        let launcher = {
             let mut state = self.state.write().unwrap();
             if let State::Installed {
-                ref exe,
+                ref launcher,
                 ref mut is_open,
                 ..
             } = *state
             {
                 *is_open = true;
-                Some(exe.clone())
+                Some(launcher.clone())
             } else {
                 None
             }
         };
 
-        if let Some(exe_path) = exe {
+        if let Some(launcher) = launcher {
             let start = Instant::now();
 
-            umu(&[&exe_path.display().to_string()]).await?;
+            match launcher {
+                Launcher::Windows { exe, .. } => {
+                    umu(&[&exe.display().to_string()]).await?;
+                }
+                Launcher::Native(command) => {
+                    _ = process::Command::new("sh")
+                        .args(["-c", &command])
+                        .status()
+                        .await;
+                }
+            }
 
             let elapsed = start.elapsed();
 
@@ -290,7 +315,11 @@ impl Game {
     pub async fn generate_icon(&self) -> anyhow::Result<PathBuf> {
         let exe = {
             let guard = self.state.read().unwrap();
-            if let State::Installed { ref exe, .. } = *guard {
+            if let State::Installed {
+                launcher: Launcher::Windows { ref exe, .. },
+                ..
+            } = *guard
+            {
                 Some(exe.clone())
             } else {
                 None

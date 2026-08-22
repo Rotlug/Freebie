@@ -163,11 +163,6 @@ impl AsyncComponent for ActionButton {
             }
             Command::GameInstalled(game) => {
                 _ = sender.output(Outbox::Update(game.clone()));
-                let state = &*game.state.read().unwrap();
-                if let game::State::Installed { exe, .. } = state {
-                    println!("Game installed successfuly!");
-                    println!("Desktop shortcut found in: {}", exe.display());
-                }
             }
         }
     }

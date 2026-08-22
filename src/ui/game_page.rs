@@ -314,12 +314,13 @@ impl GamePage {
             let rating = (rating as i32).to_string();
             format!("{rating}/100")
         });
+        let size = game.size.clone();
 
-        let size = &game.size;
-
-        match rating {
-            Some(rating) => format!("{rating} • {size}"),
-            None => size.into(),
+        match (rating, size) {
+            (Some(rating), Some(size)) => format!("{rating} • {size}"),
+            (Some(rating), None) => rating,
+            (None, Some(size)) => size,
+            (None, None) => String::new(),
         }
     }
 
