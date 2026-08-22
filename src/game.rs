@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
-use tokio::{self, process};
+use tokio::{self};
 
 use crate::{
     igdb,
@@ -285,10 +285,7 @@ impl Game {
                     umu(&[&exe.display().to_string()]).await?;
                 }
                 Launcher::Native(command) => {
-                    _ = process::Command::new("sh")
-                        .args(["-c", &command])
-                        .status()
-                        .await;
+                    _ = run("sh", &["-c", &command]).await;
                 }
             }
 
